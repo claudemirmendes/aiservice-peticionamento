@@ -298,12 +298,12 @@ async def _concurrent_pair(run):
     return await asyncio.gather(run("first", "key-one"), run("second", "key-two"))
 
 
-def test_gemini_retry_succeeds_after_transient_errors_and_uses_5000ms_timeout(monkeypatch):
+def test_gemini_retry_succeeds_after_transient_errors_and_uses_five_minute_timeout(monkeypatch):
     from app.llm.gemini import GEMINI_TIMEOUT_SECONDS, gemini_call
     import app.llm.gemini as gemini_module
 
-    assert GEMINI_TIMEOUT_SECONDS == 5.0
-    monkeypatch.setattr(gemini_module, "RETRY_BACKOFF_SECONDS", (0, 0))
+    assert GEMINI_TIMEOUT_SECONDS == 300.0
+    monkeypatch.setattr(gemini_module, "RETRY_BACKOFF_SECONDS", (0, 0, 0))
 
     timeouts_seen = []
     attempts = 0
@@ -333,7 +333,7 @@ def test_gemini_retry_succeeds_after_transient_errors_and_uses_5000ms_timeout(mo
     result = asyncio.run(gemini_call("gemini-3.5-flash-lite", "fake-key", {"contents": []}))
     assert result == "ok-after-retry"
     assert attempts == 3
-    assert timeouts_seen == [5.0]
+    assert timeouts_seen == [300.0]
 
 
 def test_gemini_does_not_retry_non_retryable_400(monkeypatch):
@@ -341,7 +341,7 @@ def test_gemini_does_not_retry_non_retryable_400(monkeypatch):
     from app.llm.gemini import gemini_call
     import app.llm.gemini as gemini_module
 
-    monkeypatch.setattr(gemini_module, "RETRY_BACKOFF_SECONDS", (0, 0))
+    monkeypatch.setattr(gemini_module, "RETRY_BACKOFF_SECONDS", (0, 0, 0))
     attempts = 0
 
     class BadRequestHTTP:
@@ -365,3 +365,40 @@ def test_gemini_does_not_retry_non_retryable_400(monkeypatch):
     with pytest.raises(GeminiUnavailable):
         asyncio.run(gemini_call("gemini-3.5-flash-lite", "fake-key", {"contents": []}))
     assert attempts == 1
+
+
+def test_gemini_retries_three_times_with_exponential_backoff(monkeypatch):
+    from app.core.exceptions import GeminiUnavailable
+    from app.llm.gemini import gemini_call
+    import app.llm.gemini as gemini_module
+
+    attempts = 0
+    delays = []
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+
+    class UnavailableHTTP:
+        def __init__(self, timeout):
+            assert timeout == 300.0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def post(self, url, headers, json):
+            nonlocal attempts
+            attempts += 1
+            req = httpx.Request("POST", url)
+            resp = httpx.Response(503, request=req)
+            raise httpx.HTTPStatusError("unavailable", request=req, response=resp)
+
+    monkeypatch.setattr(httpx, "AsyncClient", UnavailableHTTP)
+    monkeypatch.setattr(gemini_module.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(GeminiUnavailable):
+        asyncio.run(gemini_call("gemini-3.5-flash-lite", "fake-key", {"contents": []}))
+    assert attempts == 4
+    assert delays == [0.5, 1.0, 2.0]

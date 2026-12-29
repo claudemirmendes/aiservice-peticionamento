@@ -8,9 +8,9 @@ from app.core.exceptions import GeminiUnavailable
 
 LOGGER = logging.getLogger("uvicorn.error")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-GEMINI_TIMEOUT_SECONDS = 5.0
-MAX_RETRIES = 2
-RETRY_BACKOFF_SECONDS = (0.5, 1.0)
+GEMINI_TIMEOUT_SECONDS = 300.0
+MAX_RETRIES = 3
+RETRY_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 

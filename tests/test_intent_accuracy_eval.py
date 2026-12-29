@@ -202,8 +202,8 @@ def test_structural_fallback_to_clarify_is_not_counted_as_correct(monkeypatch):
 
 
 def test_integration_error_is_recorded_separately(monkeypatch):
-    monkeypatch.setattr("app.llm.gemini.RETRY_BACKOFF_SECONDS", (0, 0))
-    responses = [FakeResponse("", status_code=503)] * 3
+    monkeypatch.setattr("app.llm.gemini.RETRY_BACKOFF_SECONDS", (0, 0, 0))
+    responses = [FakeResponse("", status_code=503)] * 4
     workflow, telemetry_proxy, langfuse, _ = _setup_eval(monkeypatch, responses)
 
     ex = DatasetExample(id="E01", question="Explique.", history=[], expected_intent=Intent.EXPLAIN)
@@ -218,10 +218,11 @@ def test_integration_error_is_recorded_separately(monkeypatch):
 
 
 def test_summary_and_reports_generation(monkeypatch, tmp_path):
-    monkeypatch.setattr("app.llm.gemini.RETRY_BACKOFF_SECONDS", (0, 0))
+    monkeypatch.setattr("app.llm.gemini.RETRY_BACKOFF_SECONDS", (0, 0, 0))
     responses = [
         FakeResponse('{"intent":"revise"}'),
         FakeResponse("not-json"),
+        FakeResponse("", status_code=503),
         FakeResponse("", status_code=503),
         FakeResponse("", status_code=503),
         FakeResponse("", status_code=503),
