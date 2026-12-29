@@ -118,13 +118,8 @@ def test_authentication_and_validation(harness):
     assert post(history=[{"role": "user", "content": "x"}] * 7).status_code == 422
 
 
-@pytest.mark.parametrize("intent,expected_can_insert", [
-    ("revise", True),
-    ("draft", True),
-    ("explain", False),
-    ("out_of_scope", False),
-])
-def test_generation_contract_trace_and_privacy(harness, intent, expected_can_insert):
+@pytest.mark.parametrize("intent", ["revise", "draft", "explain", "out_of_scope"])
+def test_generation_contract_trace_and_privacy(harness, intent):
     install, calls, langfuse = harness
     install(json.dumps({"intent": intent}), "ANSWER_PRIVATE_MARKER")
     response = post(history=[{"role": "user", "content": "HISTORY_PRIVATE_MARKER"}])
@@ -132,11 +127,16 @@ def test_generation_contract_trace_and_privacy(harness, intent, expected_can_ins
     assert response.json() == {
         "answer": "ANSWER_PRIVATE_MARKER",
         "intent": intent,
-        "can_insert": expected_can_insert,
     }
     assert len(calls) == 2
     assert [p["name"] for p in langfuse.prompt_requests] == ["peticionamento/router", f"peticionamento/{intent}"]
-    assert all(p["label"] == "latest" and p["type"] == "text" for p in langfuse.prompt_requests)
+    assert all(
+        p["label"] == "latest"
+        and p["type"] == "text"
+        and p["max_retries"] == 2
+        and p["fetch_timeout_seconds"] == 5
+        for p in langfuse.prompt_requests
+    )
     assert [o.options["name"] for o in langfuse.observations] == ["peticionamento.revisar_peticao", "classify-intent", "generate-response"]
     assert langfuse.observations[2].options["prompt"].version == 1
     assert langfuse.observations[2].updates[-1]["usage_details"] == {"input_tokens": 10, "output_tokens": 4}
@@ -160,7 +160,6 @@ def test_clarify_valid_intent_one_model_call(harness):
     assert response.status_code == 200
     body = response.json()
     assert body["intent"] == "clarify"
-    assert body["can_insert"] is False
     assert body["answer"].strip()
     assert len(calls) == 1
     assert len(langfuse.prompt_requests) == 1
@@ -182,7 +181,6 @@ def test_structured_output_validation_failures_fallback_to_clarify(harness, rout
     assert response.status_code == 200
     body = response.json()
     assert body["intent"] == "clarify"
-    assert body["can_insert"] is False
     assert len(calls) == 1
     assert len(langfuse.prompt_requests) == 1
     root_metadata = langfuse.observations[0].updates[-1]["metadata"]
@@ -216,7 +214,7 @@ def test_intent_response_rejects_invalid_payloads(payload):
 @pytest.mark.parametrize("empty_answer", ["", "   ", "\n\t"])
 def test_revision_response_rejects_empty_answer(empty_answer):
     with pytest.raises(ValidationError):
-        RevisionResponse(answer=empty_answer, intent=Intent.REVISE, can_insert=False)
+        RevisionResponse(answer=empty_answer, intent=Intent.REVISE)
 
 
 def test_gemini_request_body_plain_text_and_schema():
@@ -291,10 +289,79 @@ def test_concurrent_requests_keep_state_and_credentials_isolated():
         ])
 
     first, second = asyncio.run(_concurrent_pair(run))
-    assert first.model_dump() == {"answer": "first:key-one", "intent": Intent.DRAFT, "can_insert": True}
-    assert second.model_dump() == {"answer": "second:key-two", "intent": Intent.EXPLAIN, "can_insert": False}
+    assert first.model_dump() == {"answer": "first:key-one", "intent": Intent.DRAFT}
+    assert second.model_dump() == {"answer": "second:key-two", "intent": Intent.EXPLAIN}
     assert workflow.graph is compiled
 
 
 async def _concurrent_pair(run):
     return await asyncio.gather(run("first", "key-one"), run("second", "key-two"))
+
+
+def test_gemini_retry_succeeds_after_transient_errors_and_uses_5000ms_timeout(monkeypatch):
+    from app.llm.gemini import GEMINI_TIMEOUT_SECONDS, gemini_call
+    import app.llm.gemini as gemini_module
+
+    assert GEMINI_TIMEOUT_SECONDS == 5.0
+    monkeypatch.setattr(gemini_module, "RETRY_BACKOFF_SECONDS", (0, 0))
+
+    timeouts_seen = []
+    attempts = 0
+
+    class TransientHTTP:
+        def __init__(self, timeout):
+            timeouts_seen.append(timeout)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def post(self, url, headers, json):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise httpx.ReadTimeout("timeout")
+            if attempts == 2:
+                req = httpx.Request("POST", url)
+                resp = httpx.Response(429, request=req)
+                raise httpx.HTTPStatusError("rate limit", request=req, response=resp)
+            return FakeResponse("ok-after-retry")
+
+    monkeypatch.setattr(httpx, "AsyncClient", TransientHTTP)
+    result = asyncio.run(gemini_call("gemini-3.5-flash-lite", "fake-key", {"contents": []}))
+    assert result == "ok-after-retry"
+    assert attempts == 3
+    assert timeouts_seen == [5.0]
+
+
+def test_gemini_does_not_retry_non_retryable_400(monkeypatch):
+    from app.core.exceptions import GeminiUnavailable
+    from app.llm.gemini import gemini_call
+    import app.llm.gemini as gemini_module
+
+    monkeypatch.setattr(gemini_module, "RETRY_BACKOFF_SECONDS", (0, 0))
+    attempts = 0
+
+    class BadRequestHTTP:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def post(self, url, headers, json):
+            nonlocal attempts
+            attempts += 1
+            req = httpx.Request("POST", url)
+            resp = httpx.Response(400, request=req)
+            raise httpx.HTTPStatusError("bad request", request=req, response=resp)
+
+    monkeypatch.setattr(httpx, "AsyncClient", BadRequestHTTP)
+    with pytest.raises(GeminiUnavailable):
+        asyncio.run(gemini_call("gemini-3.5-flash-lite", "fake-key", {"contents": []}))
+    assert attempts == 1

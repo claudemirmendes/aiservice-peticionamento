@@ -24,8 +24,8 @@ def resolve_prompt(name: str, langfuse):
             name,
             type="text",
             label=os.getenv("LANGFUSE_PROMPT_LABEL") or "latest",
-            max_retries=0,
-            fetch_timeout_seconds=3,
+            max_retries=2,
+            fetch_timeout_seconds=5,
         )
         if not isinstance(prompt.prompt, str) or not prompt.prompt.strip():
             raise ValueError("Empty remote prompt")

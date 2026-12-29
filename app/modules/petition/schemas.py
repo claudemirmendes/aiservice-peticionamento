@@ -41,7 +41,6 @@ def contents_for(payload: RevisionRequest, question: str) -> list[dict]:
 class RevisionResponse(BaseModel):
     answer: str
     intent: Intent
-    can_insert: bool
 
     @field_validator("answer")
     @classmethod
