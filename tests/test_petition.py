@@ -102,11 +102,11 @@ def harness(monkeypatch):
     return install, calls, langfuse
 
 
-def post(question="QUESTION_PRIVATE_MARKER", history=None, token="secret"):
+def post(question="QUESTION_PRIVATE_MARKER", history=None, token="secret", **metadata):
     async def send():
         async with REAL_ASYNC_CLIENT(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             return await client.post("/v1/petitions/revise", headers={"x-aiservice-token": token},
-                                     json={"question": question, "history": history or []})
+                                     json={"question": question, "history": history or [], **metadata})
     return asyncio.run(send())
 
 
@@ -116,6 +116,15 @@ def test_authentication_and_validation(harness):
     assert post(history=[{"role": "unknown", "content": "x"}]).status_code == 422
     assert post(question="x" * 12001).status_code == 422
     assert post(history=[{"role": "user", "content": "x"}] * 7).status_code == 422
+
+
+def test_petition_identifiers_are_accepted_without_being_sent_to_gemini(harness):
+    install, calls, _ = harness
+    install('{"intent":"clarify"}')
+    response = post(objeto_tramitacao_id=123, intimacao_id=456, usuario_id=789)
+    assert response.status_code == 200
+    assert len(calls) == 1
+    assert all(str(identifier) not in repr(calls[0]["body"]) for identifier in (123, 456, 789))
 
 
 @pytest.mark.parametrize("intent", ["revise", "draft", "explain", "out_of_scope"])

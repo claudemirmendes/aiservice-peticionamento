@@ -15,6 +15,10 @@ class IntentResponse(BaseModel):
 class RevisionRequest(BaseModel):
     question: str
     history: list[dict] = Field(default_factory=list)
+    objeto_tramitacao_id: int | None = None
+    intimacao_id: int | None = None
+    pendencia_id: int | None = None
+    usuario_id: int | None = None
 
 
 def validate(payload: RevisionRequest) -> str:
